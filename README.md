@@ -1,43 +1,65 @@
-E-Ticaret & Lojistik Kurumsal Veri Ambarı (ODI 14c & Oracle AI Database 26ai)
+# 🚀 E-Ticaret & Lojistik Kurumsal Veri Ambarı (ODI 14c & Oracle AI Database 26ai) — v2.0
 
-Bu proje, Oracle Data Integrator (ODI) 14c ve Oracle AI Database 26ai Free kullanılarak geliştirilmiş, uçtan uca ELT (Extract, Load, Transform) mimarisine sahip kurumsal bir Veri Ambarı (Data Warehouse - Star Schema) uygulamasıdır.
-Geleneksel ETL araçlarının aksine, veri dönüşümleri ayrı bir ara sunucu yerine doğrudan Oracle Veritabanı SQL motoru üzerinde (Set-Based Processing) çalıştırılarak yüksek performans elde edilmiştir.
+Bu proje, **Oracle Data Integrator (ODI) 14c** ve **Oracle AI Database 26ai Free** kullanılarak geliştirilmiş, uçtan uca **ELT (Extract, Load, Transform)** mimarisine sahip kurumsal bir **Veri Ambarı (Data Warehouse - Star Schema)** uygulamasıdır.
 
-Mimari ve Veri Akışı (ELT Pipeline)
+Geleneksel ETL araçlarının aksine, veri dönüşümleri ayrı bir ara sunucu yerine doğrudan **Oracle Veritabanı SQL motoru üzerinde (Set-Based Processing)** çalıştırılarak yüksek performans elde edilmiştir.
 
-Kodu Göster
-Diyagram SVG'sini indir
+---
 
-Öne Çıkan Özellikler ve İş Kuralları
+## 🏗️ Mimari ve 5 Adımlı Uçtan Uca ELT Pipeline (`PKG_ETICARET_DWH_MASTER`)
 
-• Yıldız Şema (Star Schema) Modelleme: Boyut tabloları (DIM_MUSTERI, DIM_URUN) ve ana olgu tablosu (FACT_SATIS_PERFORMANS) ile analitik raporlamaya hazır veri modeli.
-• Veri Temizleme (Data Cleansing - MAP_DIM_MUSTERI):
-	• Başta/sonda kalan boşlukların temizlenmesi ve standart isim formatlaması (INITCAP(TRIM(...))).
-	• Eksik (NULL) şehir kayıtlarının 'BILINMIYOR' olarak standartlaştırılması (NVL(UPPER(TRIM(...)))).
-	• Segment kodlarının iş birimi açıklamalarına dönüştürülmesi (CASE ifadeleri).
-• İş Mantığı ve Finansal Hesaplamalar (MAP_DIM_URUN & MAP_FACT_SATIS_PERFORMANS):
-	• Ürün bazlı birim kâr marjı hesaplaması (LISTE_FIYATI - MALIYET).
-	• Sipariş bazında Brüt Tutar, İndirim Tutarı ve %20 KDV Dahil Net Ciro hesaplamaları.
-	• 3 farklı kaynak tablonun (SIPARISLER, URUNLER, KARGO_LOJISTIK) dinamik JOIN ile birleştirilmesi (MOD(SIPARIS_ID, 10) = BOLGE_KODU).
-• Veri Kalitesi Filtresi (Data Quality Filtering):
-	• Kaynak sistemdeki hatalı negatif adetli (ADET <= 0) 10 bozuk sipariş kaydı ELT aşamasında elenerek hedef veri ambarına yalnızca 9.990 geçerli siparişin aktarılması.
-• Uçtan Uca Orkestrasyon (PKG_ETICARET_DWH_MASTER):
-	• Önce boyut tablolarının (DIM_MUSTERI -> DIM_URUN), ardından ana olgu tablosunun (FACT_SATIS_PERFORMANS) bağımlılık sırasına göre tek paket üzerinden otomatik yürütülmesi.
+```text
+[Kaynak Katman: ERP_OLTP]                [ODI 14c ELT Engine]                    [Hedef Katman & Otomasyon]
+─────────────────────────                ────────────────────                    ──────────────────────────
+• MUSTERILER (500 satır)     ──► 1. MAP_DIM_MUSTERI (NLS_UPPER & SCD2)      ──► DWH_PROD.DIM_MUSTERI (Surrogate Key)
+• URUNLER (50 satır)         ──► 2. MAP_DIM_URUN (Profit Margin)            ──► DWH_PROD.DIM_URUN (50 satır)
+• SIPARISLER (10.000 satır)  ┐
+• URUNLER (50 satır)         ├─► 3. MAP_FACT_SATIS_PERFORMANS (CKM Oracle)  ──► DWH_PROD.FACT_SATIS_PERFORMANS (9.990)
+• KARGO_LOJISTIK (10 satır)  ┘                                              ──► DWH_PROD.E\$_FACT_SATIS_PERFORMANS (10 Hata)
+                                 4. PRC_ETL_AUDIT_LOG (odiRef API)          ──► DWH_PROD.DWH_ETL_LOG (Audit Kaydı)
+                                 5. EXPORT_CKM_HATALI_SIPARISLER            ──► hatali_siparisler_raporu.csv (Otomatik CSV)
+```
 
-Çalıştırma Sonuçları (ODI Operator)
+---
 
-Tüm orkestrasyon paketi tek seferde 10.540 satır kaydı sıfır hatayla (Return Code: 0) ve 1 saniyenin altında hedef veri ambarına aktarmıştır:
-(Not: Paket orkestrasyon akış diyagramı için images/package_orchestration.png dosyasına bakabilirsiniz.)
+## ⚙️ Kurumsal Özellikler ve İş Kuralları
 
-Kurulum ve Çalıştırma Adımları
+* **Yıldız Şema (Star Schema) & SCD Tip 2 Modelleme (`DIM_MUSTERI`):**
+  * Boyut tablosu **Surrogate Key (`MUSTERI_SK`)**, **Natural Key (`MUSTERI_ID`)**, `BASLANGIC_TARIHI`, `BITIS_TARIHI` ve `AKTIF_MI` kolonlarıyla Slowly Changing Dimension Type 2 (SCD Tip 2) yapısında modellenmiştir.
+* **Türkçe Karakter Duyarlı Veri Temizleme (`MAP_DIM_MUSTERI`):**
+  * Başta ve sonda kalan boşlukların temizlenmesi (`INITCAP(TRIM(...))`).
+  * Türkçe karakter bozulmalarını önlemek için `NLS_UPPER(TRIM(SEHIR), 'NLS_SORT=XTURKISH')` ile `'istanbul'` → `'İSTANBUL'` normalizasyonu ve eksik (`NULL`) şehir kayıtlarının `'BILINMIYOR'` olarak standartlaştırılması.
+* **Finansal Hesaplamalar ve İptal Sipariş Kuralı (`MAP_DIM_URUN` & `MAP_FACT_SATIS_PERFORMANS`):**
+  * Ürün bazlı birim kâr marjı hesaplaması (`LISTE_FIYATI - MALIYET`).
+  * Sipariş bazında Brüt Tutar, İndirim Tutarı ve **%20 KDV Dahil Net Ciro** hesaplamaları.
+  * **İptal Sipariş Kontrolü:** `DURUM = 'IPTAL'` olan 990 siparişin ciroyu yapay olarak şişirmesini önlemek amacıyla net ciro tutarlarının otomatik olarak `0` hesaplanması.
+* **CKM Hata Hastanesi (`CKM Oracle` & `E$_FACT_SATIS_PERFORMANS`):**
+  * Hatalı kayıtların sessizce filtrelenmesi yerine, model üzerinde tanımlanan `CHK_POZITIF_SIPARIS_ADEDI` (`ADET > 0`) kuralıyla negatif adetli 10 sipariş otomatik yakalanarak **`E$_FACT_SATIS_PERFORMANS`** hata tablosuna izole edilir.
+* **Özel ETL Audit & Loglama (`PRC_ETL_AUDIT_LOG` & `odiRef` API):**
+  * ODI Procedure ve `odiRef.getPrevStepLog(...)` API'si kullanılarak her çalışmanın paket adı, adım adı, işlenen satır sayısı (`9.990`), hatalı satır sayısı (`10`) ve durumu (`WARNING` / `SUCCESS`) **`DWH_PROD.DWH_ETL_LOG`** tablosuna kaydedilir.
+* **ODI Tools ile Otomatik CSV Hata Raporu (`OdiSqlUnload`):**
+  * Paket tamamlandığında `OdiSqlUnload` aracı devreye girerek hata tablosundaki 10 hatalı siparişi otomatik olarak **`hatali_siparisler_raporu.csv`** dosyasına aktarır.
+* **Veritabanı Güvenliği (Least Privilege):**
+  * Kurulum scriptinde şifreler parametre olarak (`ACCEPT ... HIDE`) alınır ve şemalara `DBA` yerine yalnızca gerekli minimum yetkiler tanımlanır.
 
-1. Veritabanı Şemaları ve Test Verisi: 01_setup_and_seed.sql dosyasını Oracle AI Database 26ai (FREEPDB1) üzerinde çalıştırarak ERP_OLTP ve DWH_PROD şemalarını, tabloları ve 10.550 satırlık PL/SQL test verisini oluşturun.
-2. ODI Topology Ayarları: Oracle Data Server (DS_ORACLE_26AI) ve Logical Schema (LS_ERP_OLTP, LS_DWH_PROD) tanımlarını yapılandırın.
-3. Proje İçe Aktarma (Import): Bu repoda yer alan ODI Export XML dosyasını ODI Studio Designer > Projects üzerinden Smart Import / Import Project ile içeri aktarın.
-4. Çalıştırma: PKG_ETICARET_DWH_MASTER paketini çalıştırın ve sonuçları Operator sekmesinden izleyin.
+---
 
-Yol Haritası (v2.0 Planlanan Geliştirmeler)
+## 📊 Çalıştırma Sonuçları
 
-• CKM (Check Knowledge Module) ile Hata Yakalama: Hatalı kayıtların sessizce elenmesi yerine E$_FACT_SATIS_PERFORMANS (Error Hospital) tablosuna izole edilerek raporlanması.
-• Özel ETL Audit & Loglama Mekanizması: ODI Variables ve ODI Procedures kullanılarak her çalışmanın başlangıç/bitiş zamanı, işlenen satır sayısı ve durumunun özel bir DWH_ETL_LOG tablosuna kaydedilmesi.
-• Artımlı Yükleme (Incremental Update / MERGE): Günlük değişen kayıtların (CDC / Timestamp bazlı) TRUNCATE gerektirmeden güncellenmesi.
+### 1. v2.0 Uçtan Uca 5 Adımlı Pipeline (CKM + Audit Log + CSV Export)
+![ODI v2 Pipeline Execution](v2_pipeline_audit_csv.png)
+
+### 2. Tekrar Çalıştırılabilirlik (Idempotent Execution) Testi
+![ODI Idempotent Execution](operator_idempotent_run.png)
+
+### 3. İlk Yükleme İstatistikleri (10.540 Satır - 1 Saniyenin Altında)
+![ODI Operator Execution Result](operator_execution_result.png)
+
+---
+
+## 🛠️ Kurulum ve Çalıştırma Adımları
+
+1. **Veritabanı Şemaları ve Test Verisi:** `01_setup_and_seed.sql` dosyasını Oracle AI Database 26ai (`FREEPDB1`) üzerinde çalıştırarak `ERP_OLTP` ve `DWH_PROD` şemalarını, tabloları ve 10.550 satırlık PL/SQL test verisini oluşturun.
+2. **ODI Topology Ayarları:** Oracle Data Server (`DS_ORACLE_26AI`) ve Logical Schema (`LS_ERP_OLTP`, `LS_DWH_PROD`) tanımlarını yapılandırın.
+3. **Model ve Proje İçe Aktarma (Import):** Bu repoda yer alan Model XML dosyalarını (`MODEL_ERP_OLTP`, `MODEL_DWH_PROD`) `Designer > Models` altına, `PROJ_PRJ_ETICARET_DWH.xml` dosyasını ise `Designer > Projects` altına **Import** ile içeri aktarın.
+4. **Çalıştırma:** `PKG_ETICARET_DWH_MASTER` paketini çalıştırın; sonuçları `Operator` sekmesinden, `DWH_PROD.DWH_ETL_LOG` tablosundan ve oluşan `hatali_siparisler_raporu.csv` dosyasından izleyin.
