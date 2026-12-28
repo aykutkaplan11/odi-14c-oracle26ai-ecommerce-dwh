@@ -1,5 +1,5 @@
 -- ============================================================================
--- PROJE: E-Ticaret & Lojistik Kurumsal Veri Ambarı (ELT - Star Schema v2.0)
+-- PROJE: E-Ticaret & Lojistik Kurumsal Veri Ambarı (ELT - Star Schema v3.0)
 -- VERİTABANI: Oracle AI Database 26ai Free | ETL ARACI: Oracle Data Integrator 14c
 -- GÜVENLİK NOTU: Şemalara DBA yetkisi verilmez, yalnızca gereken yetkiler tanımlanır.
 -- ÇALIŞTIRMA: FREEPDB1 üzerinde SYS veya yetkili bir kullanıcıyla, script olarak (F5).
@@ -39,7 +39,8 @@ CREATE TABLE ERP_OLTP.SIPARISLER (
     SIPARIS_TARIHI DATE,
     ADET NUMBER,
     INDIRIM_ORANI NUMBER(5,2),
-    DURUM VARCHAR2(20)
+    DURUM VARCHAR2(20),
+    SON_GUNCELLEME DATE DEFAULT SYSDATE NOT NULL  -- Artımlı yükleme bu tarihe bakar
 );
 
 CREATE TABLE ERP_OLTP.KARGO_LOJISTIK (
@@ -83,7 +84,8 @@ CREATE TABLE DWH_PROD.FACT_SATIS_PERFORMANS (
     TESLIMAT_SURESI_GUN NUMBER,
     SIPARIS_DURUMU VARCHAR2(20),
     ETL_YUKLEME_TARIHI DATE,
-    MUSTERI_SK NUMBER                       -- Siparişin verildiği tarihte geçerli müşteri kaydı
+    MUSTERI_SK NUMBER,                      -- Siparişin verildiği tarihte geçerli müşteri kaydı
+    KAYNAK_GUNCELLEME DATE                  -- Siparişin kaynaktaki son güncelleme tarihi
 );
 
 -- 4. ÖZEL ETL AUDIT & LOGLAMA TABLOSU
@@ -152,7 +154,9 @@ BEGIN
 
     -- CKM Hata Hastanesi testi için 10 adet negatif adetli (-2) sipariş içerir
     FOR k IN 1..10000 LOOP
-        INSERT INTO ERP_OLTP.SIPARISLER VALUES (
+        INSERT INTO ERP_OLTP.SIPARISLER
+          (SIPARIS_ID, MUSTERI_ID, URUN_ID, SIPARIS_TARIHI, ADET, INDIRIM_ORANI, DURUM)
+        VALUES (
             k,
             MOD(k, 500) + 1,
             MOD(k, 50) + 1,

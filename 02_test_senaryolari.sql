@@ -70,8 +70,54 @@ WHERE  URUN_ID IN (1, 2, 3)
 ORDER  BY URUN_ID;
 
 
--- 4. LOG KAYDI
--- >> ODI: PKG_ORCHESTRATOR_PROD çalıştırılır.
+-- 4. ARTIMLI YÜKLEME: YALNIZCA YENİ VE DEĞİŞEN SİPARİŞLER
+-- Bir sonraki yüklemede işlenecek sipariş sayısı (mapping'deki filtrenin aynısı).
+-- Değişiklik yokken beklenen: 10 (fact'e giremeyen, adedi negatif siparişler)
+SELECT COUNT(*) ISLENECEK
+FROM   ERP_OLTP.SIPARISLER S
+WHERE  S.SON_GUNCELLEME >
+         (SELECT NVL(MAX(F.KAYNAK_GUNCELLEME), DATE '1900-01-01')
+          FROM   DWH_PROD.FACT_SATIS_PERFORMANS F)
+   OR  NOT EXISTS
+         (SELECT 1
+          FROM   DWH_PROD.FACT_SATIS_PERFORMANS F
+          WHERE  F.SIPARIS_ID = S.SIPARIS_ID);
+
+-- Eski bir sipariş iptal edilir, yeni bir sipariş eklenir.
+UPDATE ERP_OLTP.SIPARISLER
+SET    DURUM = 'IPTAL',
+       SON_GUNCELLEME = SYSDATE
+WHERE  SIPARIS_ID = 1;
+
+INSERT INTO ERP_OLTP.SIPARISLER
+  (SIPARIS_ID, MUSTERI_ID, URUN_ID, SIPARIS_TARIHI, ADET, INDIRIM_ORANI, DURUM)
+VALUES
+  (10002, 2, 2, SYSDATE, 3, 0, 'TAMAMLANDI');
+COMMIT;
+
+-- >> ODI: MAP_FACT_SATIS_PERFORMANS çalıştırılır.
+
+-- Beklenen: 1 iptal ve net ciro 0; 10002 eklendi; ikisinin yükleme saati yeni.
+--           2 değişmedi, yükleme saati eski.
+SELECT SIPARIS_ID, SIPARIS_DURUMU, ADET, KDV_DAHIL_NET_CIRO,
+       TO_CHAR(ETL_YUKLEME_TARIHI, 'DD-MM-YYYY HH24:MI:SS') YUKLEME
+FROM   DWH_PROD.FACT_SATIS_PERFORMANS
+WHERE  SIPARIS_ID IN (1, 2, 10002)
+ORDER  BY SIPARIS_ID;
+
+
+-- 5. HATA YOLU: YÜKLEME ORTADA DURURSA
+-- Tablonun adı geçici olarak değiştirilir, fact yüklemesi hata verir.
+ALTER TABLE ERP_OLTP.KARGO_LOJISTIK RENAME TO KARGO_LOJISTIK_TEST;
+
+-- >> ODI: PKG_ORCHESTRATOR_PROD çalıştırılır. Beklenen: paket kırmızı biter,
+--         aşağıdaki log sorgusunun ilk satırında DURUM = ERROR görünür.
+
+-- Test bitince tablo adı mutlaka geri alınır:
+ALTER TABLE ERP_OLTP.KARGO_LOJISTIK_TEST RENAME TO KARGO_LOJISTIK;
+
+
+-- 6. LOG KAYDI
 SELECT LOG_ID, OTURUM_NO, ADIM_ADI, ISLENEN_SATIR, HATALI_SATIR, SURE_SANIYE, DURUM,
        TO_CHAR(LOG_TARIHI, 'DD-MM-YYYY HH24:MI:SS') LOG_ZAMANI
 FROM   DWH_PROD.DWH_ETL_LOG

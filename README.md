@@ -1,8 +1,8 @@
 # E-Ticaret ve Lojistik Veri Ambarı
 
-`Oracle AI Database 26ai Free` · `Oracle Data Integrator 14c` · `Star Schema` · `ELT` · `SCD Tip 2`
+`Oracle AI Database 26ai Free` · `Oracle Data Integrator 14c` · `Star Schema` · `ELT` · `SCD Tip 2` · `Artımlı Yükleme`
 
-Sipariş, müşteri, ürün ve kargo verilerini kaynak şemadan alıp yıldız şemaya yükleyen bir ODI 14c projesi. Müşteri değişikliklerinin tarihçesini tutar, siparişi verildiği tarihte geçerli olan müşteri kaydına bağlar ve hatalı kayıtları ayrı bir tabloya alır.
+Sipariş, müşteri, ürün ve kargo verilerini kaynak şemadan alıp yıldız şemaya yükleyen bir ODI 14c projesi. Müşteri değişikliklerinin tarihçesini tutar, siparişi verildiği tarihte geçerli olan müşteri kaydına bağlar hatalı kayıtları ayrı bir tabloya alır ve her çalıştırmada yalnızca yeni ve değişen siparişleri yükler.
 
 Bu bir portfolyo projesidir; veriler PL/SQL ile üretilmiş sentetik verilerdir.
 
@@ -10,9 +10,10 @@ Bu bir portfolyo projesidir; veriler PL/SQL ile üretilmiş sentetik verilerdir.
 
 - **SCD Tip 2:** Müşterinin şehri veya segmenti değişince eski kayıt kapatılır, yenisi açılır.
 - **Tarih aralıklı fact bağlantısı:** Müşteri taşındığında eski satışlar eski şehirde kalır.
-- **Merge ile yükleme:** Ürün tablosunda yalnızca yeni ve değişen kayıtlar işlenir.
+- **Artımlı yükleme:** Ürün ve fact tablolarına yalnızca yeni ve değişen kayıtlar yazılır, tablolar boşaltılmaz.
 - **Veri kalitesi kontrolü:** Adedi sıfır veya negatif siparişler CKM ile ayrılır, akış durmaz.
 - **Orkestrasyon ve log:** Üst paket, derlenmiş senaryoyu çağırır; satır sayıları, süre ve durum log tablosuna yazılır.
+- **Hata yolu:** Bir yükleme adımı patlarsa log tablosuna `ERROR` yazılır ve paket hatalı biter.
 
 ## Mimari
 
@@ -27,7 +28,7 @@ flowchart LR
     subgraph DWH["Hedef: DWH_PROD"]
         D1[("DIM_MUSTERI<br/>SCD Tip 2")]
         D2[("DIM_URUN<br/>Merge")]
-        F1[("FACT_SATIS_PERFORMANS")]
+        F1[("FACT_SATIS_PERFORMANS<br/>Artımlı Merge")]
         E1[("Hata tablosu (E$)")]
         L1[("DWH_ETL_LOG")]
     end
@@ -52,11 +53,13 @@ Dönüşümler ayrı bir ETL sunucusunda değil, doğrudan veritabanında set ta
 | :-- | :-- | :-- |
 | 1 | `MAP_DIM_MUSTERI` | IKM Oracle Slowly Changing Dimension |
 | 2 | `MAP_DIM_URUN` | IKM Oracle Incremental Update (MERGE) |
-| 3 | `MAP_FACT_SATIS_PERFORMANS` | IKM Oracle Control Append (truncate + insert) ve CKM Oracle |
+| 3 | `MAP_FACT_SATIS_PERFORMANS` | IKM Oracle Incremental Update (MERGE), artımlı filtre ve CKM Oracle |
 | 4 | `PRC_ETL_AUDIT_LOG` | ODI Procedure ve `odiRef` API |
 | 5 | `EXPORT_CKM_HATALI_SIPARISLER` | OdiSqlUnload ile CSV |
 
-![Beş adımlı paket ve proje ağacı](designer_project_tree.png)
+İlk üç adımdan biri hata verirse akış kırmızı (`ko`) oktan `PRC_ETL_HATA_LOG` adımına gider.
+
+![Paket akışı: başarı ve hata yolları](designer_project_tree.png)
 
 ## Veri modeli
 
@@ -64,11 +67,11 @@ Dönüşümler ayrı bir ETL sunucusunda değil, doğrudan veritabanında set ta
 | :-- | :-- | :-- |
 | `ERP_OLTP.MUSTERILER` | Kaynak | 500 müşteri; boşluklu isimler, tutarsız büyük/küçük harf ve boş şehirler içerir |
 | `ERP_OLTP.URUNLER` | Kaynak | 50 ürün; kategori, maliyet ve liste fiyatı |
-| `ERP_OLTP.SIPARISLER` | Kaynak | 10.000 sipariş; 10 tanesinin adedi bilerek `-2` |
+| `ERP_OLTP.SIPARISLER` | Kaynak | 10.000 sipariş; 10 tanesinin adedi bilerek `-2`. `SON_GUNCELLEME` artımlı yüklemenin baktığı tarihtir |
 | `ERP_OLTP.KARGO_LOJISTIK` | Kaynak | 10 bölge için kargo firması ve ortalama teslimat süresi |
 | `DWH_PROD.DIM_MUSTERI` | Boyut (SCD Tip 2) | `MUSTERI_SK`, `BASLANGIC_TARIHI`, `BITIS_TARIHI`, `AKTIF_MI` |
 | `DWH_PROD.DIM_URUN` | Boyut (Tip 1) | Birim kâr ve son güncelleme tarihi |
-| `DWH_PROD.FACT_SATIS_PERFORMANS` | Fact | Tutar, indirim, KDV dahil net ciro, kargo ve `MUSTERI_SK` |
+| `DWH_PROD.FACT_SATIS_PERFORMANS` | Fact | Tutar, indirim, KDV dahil net ciro, kargo, `MUSTERI_SK` ve `KAYNAK_GUNCELLEME` |
 | `DWH_PROD.E$_FACT_SATIS_PERFORMANS` | Hata | CKM'in ayırdığı kayıtlar; ilk çalıştırmada ODI oluşturur |
 | `DWH_PROD.DWH_ETL_LOG` | Log | Oturum no, işlenen ve hatalı satır, süre, durum |
 
@@ -111,13 +114,37 @@ Tek ürünün fiyatı değiştiğinde yalnızca o ürün güncellenir:
 
 `GUNCELLEME_TARIHI` hedefte hesaplanır ve karşılaştırmaya girmez. Aksi halde `SYSDATE` yüzünden her çalıştırmada bütün ürünler değişmiş görünürdü.
 
+### Artımlı fact yükleme
+
+Fact mapping'indeki filtre yalnızca iki tür siparişi alır: son yüklemeden sonra değişenler ve fact tablosunda henüz olmayanlar.
+
+```sql
+SIPARISLER.SON_GUNCELLEME >
+  (SELECT NVL(MAX(F.KAYNAK_GUNCELLEME), DATE '1900-01-01')
+   FROM   DWH_PROD.FACT_SATIS_PERFORMANS F)
+OR NOT EXISTS
+  (SELECT 1
+   FROM   DWH_PROD.FACT_SATIS_PERFORMANS F
+   WHERE  F.SIPARIS_ID = SIPARISLER.SIPARIS_ID)
+```
+
+- `SIPARIS_TARIHI` yerine `SON_GUNCELLEME` kullanılır; böylece eski bir siparişin sonradan iptal edilmesi de yakalanır.
+- Hata tablosuna ayrılan siparişler her çalıştırmada yeniden denenir. Kaynakta düzeltilen kayıt sonraki yüklemede fact tablosuna girer.
+- İlk çalıştırmada fact tablosu boş olduğu için bütün siparişler yüklenir; ayrı bir ilk yükleme akışı gerekmez.
+
+![Fact mapping'indeki artımlı filtre](fact_artimli_filtre.png)
+
+Testte sipariş 1 iptal edildi, sipariş 10002 eklendi. Değişmeyen sipariş 2'nin yükleme saati aynı kaldı:
+
+![Yalnızca değişen siparişler yazıldı](fact_artimli_yukleme.png)
+
 ### İş kuralları
 
 - **Metin temizliği:** Baştaki ve sondaki boşluklar silinir, şehirler Türkçe kurallarla (`NLS_SORT=XTURKISH`) büyük harfe çevrilir, boş şehirler `BILINMIYOR` olur.
 - **Segment:** `VIP` → *Ozel Kurumsal Musteri*, `STANDART` → *Standart Bireysel*, diğerleri → *Yeni Kayit*.
 - **Net ciro:** `ADET × LISTE_FIYATI × (1 − INDIRIM_ORANI) × 1,20`. İptal edilen siparişlerde 0.
 
-### Hata yönetimi
+### Hatalı kayıtlar
 
 `ADET > 0` kuralına uymayan 10 sipariş hata tablosuna ayrılır ve [CSV raporuna](hatali_siparisler_raporu.csv) yazılır. Bu yüzden oturum Operator'da **sarı (Warning)** görünür: akış tamamlanmış, ancak ayrılan kayıtlar vardır.
 
@@ -126,13 +153,21 @@ Kullanılan Knowledge Module'lerin geçici tablo adımları da uyarlandı. Yaln�
 ![Orkestratör ve çağırdığı senaryo](orchestrator_scen_run.png)
 
 <details>
-<summary>Master paketin bütün adımları</summary>
+<summary>SCD Tip 2 yüklemesinin ara adımları</summary>
 
-![Master paketin adımları](master_paket_tum_adimlar.png)
+![SCD Tip 2 yüklemesinin adımları](master_paket_tum_adimlar.png)
 
 </details>
 
+### Yükleme patlarsa
+
+`PRC_ETL_HATA_LOG`, hangi adımın durduğunu `ERROR` durumuyla yazar ve ardından bilerek hata verir. Böylece hem kayıt kalır hem de üst paket hatayı görür. Aşağıdaki testte kargo tablosunun adı geçici olarak değiştirildi:
+
+![Hata yolunun testi](hata_akisi_operator.png)
+
 ### Log kaydı
+
+Aynı fact adımının üç farklı sonucu: tam yükleme döneminden kalma 9.991 satırlık çalıştırma, değişiklik yokken 0 satır işleyen artımlı çalıştırma ve hata testi.
 
 ![DWH_ETL_LOG kayıtları](etl_log_kaydi.png)
 
@@ -144,7 +179,7 @@ Kullanılan Knowledge Module'lerin geçici tablo adımları da uyarlandı. Yaln�
 4. **CSV adımı:** `PKG_ETICARET_DWH_MASTER` içindeki `EXPORT_CKM_HATALI_SIPARISLER` adımında dosya yolunu, bağlantı adresini ve şifreyi kendi ortamınıza göre girin. Export dosyalarında şifre yoktur. Ardından senaryoyu yeniden üretin (*Regenerate*).
 5. **Çalıştırma:** `PKG_ORCHESTRATOR_PROD` paketini çalıştırın.
 
-İlk yüklemede 500 müşteri, 50 ürün ve 9.990 sipariş yüklenir; 10 sipariş hata tablosuna ayrılır. SCD Tip 2, fact bağlantısı ve merge testleri `02_test_senaryolari.sql` dosyasındadır.
+İlk yüklemede 500 müşteri, 50 ürün ve 9.990 sipariş yüklenir; 10 sipariş hata tablosuna ayrılır. SCD Tip 2, fact bağlantısı, merge, artımlı yükleme ve hata yolu testleri `02_test_senaryolari.sql` dosyasındadır.
 
 ## Dosyalar
 
@@ -159,7 +194,8 @@ Kullanılan Knowledge Module'lerin geçici tablo adımları da uyarlandı. Yaln�
 
 ## Bilinen sınırlar ve sonraki adımlar
 
-- Fact tablosu her çalıştırmada baştan yüklenir. Sıradaki geliştirme, yalnızca yeni ve değişen siparişleri almak.
+- Artımlı yükleme, kaynağın her değişiklikte `SON_GUNCELLEME` alanını güncellemesine dayanır. Kaynakta silinen siparişler yakalanmaz.
+- Kaynakta sipariş anındaki fiyat tutulmaz. Sonradan değişen bir sipariş, ürünün güncel liste fiyatıyla yeniden hesaplanır.
 - Kaynakta sipariş ile kargo arasında gerçek bir anahtar yoktur; eşleşme sipariş numarasının son hanesiyle simüle edilir.
 - Tarih boyutu (`DIM_TARIH`) henüz yok.
 - Akış yerel agent ile elle başlatılır; zamanlama tanımlı değildir.
