@@ -1,156 +1,165 @@
-<div align="center">
+# E-Ticaret ve Lojistik Veri Ambarı
 
-# 🚀 E-Ticaret & Lojistik Kurumsal Veri Ambarı (v2.0)
+`Oracle AI Database 26ai Free` · `Oracle Data Integrator 14c` · `Star Schema` · `ELT` · `SCD Tip 2`
 
-`🗄️ Oracle AI Database 26ai` • `⚙️ Oracle Data Integrator 14c` • `⭐ Star Schema ELT` • `🛡️ CKM Data Quality & Audit`
+Sipariş, müşteri, ürün ve kargo verilerini kaynak şemadan alıp yıldız şemaya yükleyen bir ODI 14c projesi. Müşteri değişikliklerinin tarihçesini tutar, siparişi verildiği tarihte geçerli olan müşteri kaydına bağlar ve hatalı kayıtları ayrı bir tabloya alır.
 
-**Oracle Data Integrator 14c ve Oracle AI Database 26ai üzerinde Set-Based ELT mimarisiyle tasarlanan; SCD Tip 2, CKM hata izolasyonu, otomatik CSV raporlama ve senkron senaryo orkestrasyonu içeren uçtan uca kurumsal veri ambarı projesi.**
+Bu bir portfolyo projesidir; veriler PL/SQL ile üretilmiş sentetik verilerdir.
 
-</div>
+## Öne çıkanlar
 
----
+- **SCD Tip 2:** Müşterinin şehri veya segmenti değişince eski kayıt kapatılır, yenisi açılır.
+- **Tarih aralıklı fact bağlantısı:** Müşteri taşındığında eski satışlar eski şehirde kalır.
+- **Merge ile yükleme:** Ürün tablosunda yalnızca yeni ve değişen kayıtlar işlenir.
+- **Veri kalitesi kontrolü:** Adedi sıfır veya negatif siparişler CKM ile ayrılır, akış durmaz.
+- **Orkestrasyon ve log:** Üst paket, derlenmiş senaryoyu çağırır; satır sayıları, süre ve durum log tablosuna yazılır.
 
-## 📌 Proje Özeti ve Mimari Yaklaşım
-
-Bu projede, klasik ETL araçlarının ara katman sunucularında (staging engine) oluşturduğu darboğazları ortadan kaldırmak için **ELT (Extract, Load, Transform)** yaklaşımı benimsenmiştir. Tüm veri temizleme, birleştirme (join), zenginleştirme ve iş kuralları doğrudan **Oracle AI Database 26ai** SQL motoru üzerinde Set-Based olarak çalıştırılır.
-
-* **En Az Yetki İlkesi (Least Privilege):** `ERP_OLTP` (kaynak) ve `DWH_PROD` (hedef) şemalarına `DBA` yetkisi verilmeden yalnızca gerekli tablo, sekans ve oturum yetkileri tanımlanmıştır.
-* **Üretim Seviyesi Orkestrasyon (v2.0):** Geliştirme paketi (`PKG_ETICARET_DWH_MASTER`) derlenerek versiyonlu bir **ODI Senaryosuna (`Version 001`)** dönüştürülmüş ve üst seviye bir orkestratör paket (`PKG_ORCHESTRATOR_PROD`) üzerinden `-SYNC_MODE=1` parametresiyle senkron şekilde tetiklenmiştir.
-
----
-
-## 🏗 Uçtan Uca Sistem Mimarisi
+## Mimari
 
 ```mermaid
 flowchart LR
-    subgraph OLTP ["1. Kaynak Katman (ERP_OLTP)"]
-        T1[(MUSTERILER)]
-        T2[(URUNLER)]
-        T3[(SIPARISLER)]
-        T4[(KARGO_LOJISTIK)]
+    subgraph SRC["Kaynak: ERP_OLTP"]
+        S1[(MUSTERILER)]
+        S2[(URUNLER)]
+        S3[(SIPARISLER)]
+        S4[(KARGO_LOJISTIK)]
     end
-
-    subgraph ODI ["2. ODI 14c Orkestrasyon & ELT Motoru"]
-        ORCH[PKG_ORCHESTRATOR_PROD<br/>OdiStartScen SYNC_MODE=1]
-        M1[1. MAP_DIM_MUSTERI<br/>SCD Tip 2]
-        M2[2. MAP_DIM_URUN<br/>Incremental Merge]
-        M3[3. MAP_FACT_SATIS_PERFORMANS<br/>Join & Finansal Kurallar]
-        P1[4. PRC_ETL_AUDIT_LOG<br/>odiRef API]
-        P2[5. EXPORT_CKM_HATALI_SIPARISLER<br/>OdiSqlUnload]
-        ORCH --> M1 --> M2 --> M3 --> P1 --> P2
+    subgraph DWH["Hedef: DWH_PROD"]
+        D1[("DIM_MUSTERI<br/>SCD Tip 2")]
+        D2[("DIM_URUN<br/>Merge")]
+        F1[("FACT_SATIS_PERFORMANS")]
+        E1[("Hata tablosu (E$)")]
+        L1[("DWH_ETL_LOG")]
     end
-
-    subgraph DWH ["3. Hedef Veri Ambarı & Denetim (DWH_PROD)"]
-        D1[(DIM_MUSTERI)]
-        D2[(DIM_URUN)]
-        F1[(FACT_SATIS_PERFORMANS)]
-        E1[(E$_FACT_SATIS_PERFORMANS)]
-        L1[(DWH_ETL_LOG)]
-        CSV[hatali_siparisler_raporu.csv]
-    end
-
-    T1 --> M1 --> D1
-    T2 --> M2 --> D2
-    T3 & T4 --> M3
-    M3 -->|Geçerli 10.540 Kayıt| F1
-    M3 -->|CKM Kural İhlali: 10 Kayıt| E1
-    P1 --> L1
-    E1 --> P2 --> CSV
+    S1 -->|MAP_DIM_MUSTERI| D1
+    S2 -->|MAP_DIM_URUN| D2
+    S3 -->|MAP_FACT_SATIS_PERFORMANS| F1
+    S2 --> F1
+    S4 --> F1
+    D1 -->|MUSTERI_SK| F1
+    F1 -.->|"ADET > 0 kuralına uymayanlar"| E1
+    F1 -.-> L1
+    E1 --> CSV["hatali_siparisler_raporu.csv"]
 ```
 
----
+Dönüşümler ayrı bir ETL sunucusunda değil, doğrudan veritabanında set tabanlı SQL ile çalışır.
 
-## 🗂 Veri Modeli (Star Schema) ve Tablo Yapısı
+### Paket akışı
 
-Kaynak sistemdeki 4 ilişkisel tablo (`ERP_OLTP`), hedef veri ambarında (`DWH_PROD`) analitik sorgulara uygun **Yıldız Şema (Star Schema)** yapısına dönüştürülmüştür:
+`PKG_ORCHESTRATOR_PROD`, `PKG_ETICARET_DWH_MASTER` senaryosunu (Version 001) çağırır ve bitmesini bekler. Senaryonun adımları:
 
-| Katman | Tablo Adı | Rol / Tip | Öne Çıkan Özellikler ve Dönüşüm Kuralları |
-| :--- | :--- | :--- | :--- |
-| **Kaynak** | `ERP_OLTP.MUSTERILER` | OLTP Kaynak | 500 müşteri kaydı; kasıtlı boşluklu/küçük harfli şehir adları ve `NULL` değerler içerir. |
-| **Kaynak** | `ERP_OLTP.URUNLER` | OLTP Kaynak | 50 ürün kaydı; kategori, marka, birim maliyet ve liste fiyatı bilgilerini tutar. |
-| **Kaynak** | `ERP_OLTP.SIPARISLER` | OLTP Kaynak | 10.000 sipariş kaydı; `TAMAMLANDI`, `KARGODA`, `IPTAL` statüleri ve 10 adet negatif (`-2`) hatalı sipariş içerir. |
-| **Kaynak** | `ERP_OLTP.KARGO_LOJISTIK` | OLTP Kaynak | Sipariş bazlı kargo firması, teslimat süresi ve kargo maliyeti verilerini barındırır. |
-| **Hedef** | `DWH_PROD.DIM_MUSTERI` | Dimension (SCD Tip 2) | `MUSTERI_SK` (Surrogate Key), `BASLANGIC_TARIHI`, `BITIS_TARIHI` ve `AKTIF_MI` kolonlarıyla geçmişe dönük tarihçe tutar. |
-| **Hedef** | `DWH_PROD.DIM_URUN` | Dimension (Tip 1) | Ürün ana verilerini tekilleştirerek günceller (*IKM Oracle Incremental Update*). |
-| **Hedef** | `DWH_PROD.FACT_SATIS_PERFORMANS` | Fact Tablosu | Sipariş ve kargo tablolarını birleştirir; kâr marjı, %20 KDV dahil net ciro ve teslimat performansını saklar. |
-| **Denetim** | `DWH_PROD.E$_FACT_SATIS_PERFORMANS` | CKM Error Table | Veri kalitesi kurallarına takılan hatalı kayıtları ana tabloyu bozmadan izole eder. |
-| **Denetim** | `DWH_PROD.DWH_ETL_LOG` | Audit Log Tablosu | Her çalışmada oturum no, işlenen/hatalı satır sayıları ve çalışma süresini (`odiRef` API ile) kaydeder. |
+| Sıra | Adım | Yöntem |
+| :-- | :-- | :-- |
+| 1 | `MAP_DIM_MUSTERI` | IKM Oracle Slowly Changing Dimension |
+| 2 | `MAP_DIM_URUN` | IKM Oracle Incremental Update (MERGE) |
+| 3 | `MAP_FACT_SATIS_PERFORMANS` | IKM Oracle Control Append (truncate + insert) ve CKM Oracle |
+| 4 | `PRC_ETL_AUDIT_LOG` | ODI Procedure ve `odiRef` API |
+| 5 | `EXPORT_CKM_HATALI_SIPARISLER` | OdiSqlUnload ile CSV |
 
----
+![Beş adımlı paket ve proje ağacı](designer_project_tree.png)
 
-## ⚙️ Uygulanan Veri Kalitesi ve İş Kuralları
+## Veri modeli
 
-1. **SCD Tip 2 (Slowly Changing Dimension) Tarihçe Yönetimi:** Müşterinin şehir veya segment bilgisi değiştiğinde eski kayıt `AKTIF_MI = 'H'` ve `BITIS_TARIHI = SYSDATE` olarak kapatılır; yeni kayıt `AKTIF_MI = 'E'` ile eklenir.
-2. **Türkçe Karakter ve Metin Normalizasyonu:** Şehir ve isim alanlarındaki baş/son boşluklar `TRIM` ile temizlenir, `NLS_SORT=XTURKISH` parametresiyle Türkçe karakter duyarlı büyük harf dönüşümü yapılır ve boş şehirler `BILINMIYOR` olarak standartlaştırılır.
-3. **Segment Zenginleştirme:** Kaynaktaki ham kodlar analitik etiketlere dönüştürülür (`VIP` → *Özel Kurumsal Müşteri*, `STANDART` → *Bireysel Müşteri*).
-4. **Finansal Hesaplama & İptal Filtresi:** Birim kâr marjı ve %20 KDV dahil net ciro hesaplanırken, `DURUM = 'IPTAL'` olan siparişlerin net ciroya yansıması (`0` olarak atanarak) engellenir.
-5. **CKM (Check Knowledge Module) Hata İzolasyonu:** `ADET > 0` kısıtını ihlal eden 10 adet negatif sipariş (`-2` adetli) CKM Oracle tarafından otomatik yakalanarak `E$_FACT_SATIS_PERFORMANS` tablosuna aktarılır ve akış kesintiye uğramadan devam eder.
-6. **Otomatik Audit Log & CSV Raporlama:** Akış sonunda `PRC_ETL_AUDIT_LOG` prosedürü çalışma metriklerini veritabanına yazar; `EXPORT_CKM_HATALI_SIPARISLER` adımı ise `OdiSqlUnload` aracıyla hatalı kayıtları `hatali_siparisler_raporu.csv` dosyasına döker.
+| Tablo | Rol | Açıklama |
+| :-- | :-- | :-- |
+| `ERP_OLTP.MUSTERILER` | Kaynak | 500 müşteri; boşluklu isimler, tutarsız büyük/küçük harf ve boş şehirler içerir |
+| `ERP_OLTP.URUNLER` | Kaynak | 50 ürün; kategori, maliyet ve liste fiyatı |
+| `ERP_OLTP.SIPARISLER` | Kaynak | 10.000 sipariş; 10 tanesinin adedi bilerek `-2` |
+| `ERP_OLTP.KARGO_LOJISTIK` | Kaynak | 10 bölge için kargo firması ve ortalama teslimat süresi |
+| `DWH_PROD.DIM_MUSTERI` | Boyut (SCD Tip 2) | `MUSTERI_SK`, `BASLANGIC_TARIHI`, `BITIS_TARIHI`, `AKTIF_MI` |
+| `DWH_PROD.DIM_URUN` | Boyut (Tip 1) | Birim kâr ve son güncelleme tarihi |
+| `DWH_PROD.FACT_SATIS_PERFORMANS` | Fact | Tutar, indirim, KDV dahil net ciro, kargo ve `MUSTERI_SK` |
+| `DWH_PROD.E$_FACT_SATIS_PERFORMANS` | Hata | CKM'in ayırdığı kayıtlar; ilk çalıştırmada ODI oluşturur |
+| `DWH_PROD.DWH_ETL_LOG` | Log | Oturum no, işlenen ve hatalı satır, süre, durum |
 
----
+## Nasıl çalışıyor
 
-## 📊 Çalıştırma Kanıtları ve Ekran Görüntüleri
+### SCD Tip 2
 
-<details open>
-<summary><b>1. Orkestratör Senaryo Çalışması (PKG_ORCHESTRATOR_PROD → SYNC_MODE=1)</b></summary>
-<br>
-<p>Üst orkestratör paketin derlenen alt senaryoyu senkron tetiklemesi ve 10.540 geçerli kayıt + 10 CKM hatasını 2 saniyede işlemesinin Operator özeti:</p>
-<img src="orchestrator_scen_run.png" alt="Orkestratör Senaryo Sonucu" width="100%">
-</details>
+- Şehir veya segment değişirse eski satır `AKTIF_MI = 0` yapılır, `BITIS_TARIHI` doldurulur ve yeni bir `MUSTERI_SK` ile yeni satır eklenir.
+- İsim değişirse tarihçe açılmaz, mevcut satır güncellenir.
+- Müşterinin ilk kaydı `01-01-1900` ile başlar; böylece müşteri tablosu yüklenmeden önceki siparişler de eşleşir.
+- Güncel kaydın bitiş tarihi `01-01-2400`'dür. ODI'nin SCD modülü bu tarihi bekler.
 
-<details open>
-<summary><b>2. ODI Studio Proje Hiyerarşisi ve 5 Adımlı Paket Tasarımı</b></summary>
-<br>
-<p>Sol ağaçta <code>PKG_ORCHESTRATOR_PROD</code> (<code>OdiStartScen 1</code>) ile <code>PKG_ETICARET_DWH_MASTER</code> yapısı, sağ tuvalde ise 5 adımlı uçtan uca akış:</p>
-<img src="designer_project_tree.png" alt="ODI Proje Hiyerarşisi ve Paket Akışı" width="100%">
-<br><br>
-<p>Paket içi adımların detaylı görünümü (<code>MAP_DIM_MUSTERI</code> → <code>MAP_DIM_URUN</code> → <code>MAP_FACT_SATIS_PERFORMANS</code> → <code>PRC_ETL_AUDIT_LOG</code> → <code>EXPORT_CKM_HATALI_SIPARISLER</code>):</p>
-<img src="package_orchestration.png" alt="Paket Orkestrasyonu" width="100%">
-</details>
+Müşteri 1'in kapatılmış Ankara kaydı ile güncel Eskişehir kaydı, altta da sonradan eklenen müşteri 501:
 
-<details open>
-<summary><b>3. CKM Hata Yakalama, Audit Log ve Otomatik CSV Çıktısı</b></summary>
-<br>
-<p>Veri kalitesi kuralına takılan 10 kaydın <code>E\$_FACT_SATIS_PERFORMANS</code> tablosuna ayrılması, <code>DWH_ETL_LOG</code> kaydı ve üretilen CSV raporu:</p>
-<img src="v2_pipeline_audit_csv.png" alt="Audit ve CSV Raporu" width="100%">
-</details>
+![Müşteri 1'in tarihçesi ve yeni müşteri 501](scd2_musteri_tarihce.png)
 
-<details open>
-<summary><b>4. İlk Yükleme (Initial Load) ve Tekrar Çalıştırma (Idempotency) Testleri</b></summary>
-<br>
-<p><b>İlk Yükleme:</b> Tüm kaynak verilerin hedef yıldız şemaya aktarılması:</p>
-<img src="operator_execution_result.png" alt="İlk Yükleme Sonucu" width="100%">
-<br><br>
-<p><b>Idempotency Testi:</b> Kaynakta değişiklik yokken paket tekrar çalıştırıldığında <code>0 Insert / 0 Update</code> ile veri tekrarı oluşmadığının kanıtı:</p>
-<img src="operator_idempotent_run.png" alt="Tekrar Çalıştırma Testi" width="100%">
-</details>
+### Siparişi doğru müşteri kaydına bağlamak
 
----
-
-## 📁 Depo Dosya Yapısı
-
-```text
-odi-14c-oracle26ai-ecommerce-dwh/
-├── 01_setup_and_seed.sql          # ERP_OLTP & DWH_PROD şemaları, tablolar ve 10.550 satırlık kirli/temiz test verisi
-├── MOD_MODEL_ERP_OLTP.xml         # ODI 14c kaynak veri modeli (Reverse Engineered)
-├── MOD_MODEL_DWH_PROD.xml         # ODI 14c hedef Yıldız Şema veri modeli ve CKM kısıtları
-├── PROJ_PRJ_ETICARET_DWH.xml      # Tüm Mapping, Procedure, Package ve Scenario tanımlarını içeren ODI projesi
-├── hatali_siparisler_raporu.csv   # CKM tarafından yakalanıp OdiSqlUnload ile dışa aktarılan örnek hata raporu
-├── designer_project_tree.png      # ODI Designer proje ağacı ve orkestratör hiyerarşisi
-├── package_orchestration.png      # 5 adımlı master paket akışı
-├── orchestrator_scen_run.png      # Senkron senaryo çalıştırma özeti
-├── v2_pipeline_audit_csv.png      # CKM hata tablosu, Audit Log ve CSV çıktısı
-├── operator_execution_result.png  # İlk yükleme (Initial Load) Operator kanıtı
-└── operator_idempotent_run.png    # Idempotent (tekrar çalıştırma) test kanıtı
+```sql
+SIPARISLER.MUSTERI_ID = DIM_MUSTERI.MUSTERI_ID
+AND SIPARISLER.SIPARIS_TARIHI >= DIM_MUSTERI.BASLANGIC_TARIHI
+AND SIPARISLER.SIPARIS_TARIHI <  DIM_MUSTERI.BITIS_TARIHI
 ```
 
----
+![Fact mapping'indeki tarih aralıklı join](map_fact_scd2_join.png)
 
-## 🛠 Kurulum ve Çalıştırma Adımları
+Testte müşteri 1 Ankara'dan Eskişehir'e taşındı. Eski 10 siparişi Ankara kaydında kaldı, yeni siparişi Eskişehir kaydına bağlandı:
 
-1. **Veritabanı ve Test Verisi Kurulumu:** `01_setup_and_seed.sql` betiğini Oracle 26ai (`FREEPDB1`) üzerinde `SYS` veya yetkili kullanıcı ile çalıştırarak şemaları ve 10.550 satırlık veri setini oluşturun.
-2. **ODI Topology Yapılandırması:** *Topology* sekmesinde `DS_ORACLE_26AI` veri sunucusunu tanımlayın; `LS_ERP_OLTP` ve `LS_DWH_PROD` mantıksal şemalarını ilgili fiziksel şemalara bağlayın.
-3. **Model ve Proje İçe Aktarma (Import):**
-   * *Designer → Models* altından `MOD_MODEL_ERP_OLTP.xml` ve `MOD_MODEL_DWH_PROD.xml` dosyalarını içe aktarın.
-   * *Designer → Projects* altından `PROJ_PRJ_ETICARET_DWH.xml` dosyasını içe aktarın.
-4. **Senaryo Üretimi ve Çalıştırma:** `PKG_ETICARET_DWH_MASTER` paketinden senaryo oluşturun (`Version 001`), ardından `PKG_ORCHESTRATOR_PROD` paketini çalıştırıp sonuçları *Operator* sekmesinden ve `DWH_ETL_LOG` tablosundan doğrulayın.
+![Siparişlerin müşteri dönemlerine dağılımı](scd2_siparis_baglantisi.png)
+
+### Merge ile ürün yükleme
+
+Kaynakta değişiklik yokken çalıştırıldığında hiçbir satır işlenmez:
+
+![Değişiklik yokken 0 kayıt](urun_merge_0_kayit.png)
+
+Tek ürünün fiyatı değiştiğinde yalnızca o ürün güncellenir:
+
+![Yalnızca değişen ürün güncellendi](urun_merge_guncelleme.png)
+
+`GUNCELLEME_TARIHI` hedefte hesaplanır ve karşılaştırmaya girmez. Aksi halde `SYSDATE` yüzünden her çalıştırmada bütün ürünler değişmiş görünürdü.
+
+### İş kuralları
+
+- **Metin temizliği:** Baştaki ve sondaki boşluklar silinir, şehirler Türkçe kurallarla (`NLS_SORT=XTURKISH`) büyük harfe çevrilir, boş şehirler `BILINMIYOR` olur.
+- **Segment:** `VIP` → *Ozel Kurumsal Musteri*, `STANDART` → *Standart Bireysel*, diğerleri → *Yeni Kayit*.
+- **Net ciro:** `ADET × LISTE_FIYATI × (1 − INDIRIM_ORANI) × 1,20`. İptal edilen siparişlerde 0.
+
+### Hata yönetimi
+
+`ADET > 0` kuralına uymayan 10 sipariş hata tablosuna ayrılır ve [CSV raporuna](hatali_siparisler_raporu.csv) yazılır. Bu yüzden oturum Operator'da **sarı (Warning)** görünür: akış tamamlanmış, ancak ayrılan kayıtlar vardır.
+
+Kullanılan Knowledge Module'lerin geçici tablo adımları da uyarlandı. Yalnızca beklenen Oracle hataları (`ORA-00942`, `ORA-00955`, `ORA-01408`) geçilir, diğerleri görünür kalır.
+
+![Orkestratör ve çağırdığı senaryo](orchestrator_scen_run.png)
+
+<details>
+<summary>Master paketin bütün adımları</summary>
+
+![Master paketin adımları](master_paket_tum_adimlar.png)
+
+</details>
+
+### Log kaydı
+
+![DWH_ETL_LOG kayıtları](etl_log_kaydi.png)
+
+## Kurulum
+
+1. **Veritabanı:** `01_setup_and_seed.sql` dosyasını `FREEPDB1` üzerinde `SYS` veya yetkili bir kullanıcıyla script olarak çalıştırın. Şemaları, tabloları, yetkileri ve test verisini oluşturur.
+2. **Topology:** `DS_ORACLE_26AI` adında bir Oracle veri sunucusu tanımlayın ve `DWH_PROD` kullanıcısıyla bağlayın. `ERP_OLTP` ve `DWH_PROD` için fiziksel şemaları oluşturun; ikisinde de Work Schema olarak `DWH_PROD` seçin. `LS_ERP_OLTP` ve `LS_DWH_PROD` mantıksal şemalarını `Global` context'inde bunlara bağlayın.
+3. **Import:** Önce *Models* altından `MOD_MODEL_ERP_OLTP.xml` ve `MOD_MODEL_DWH_PROD.xml`, ardından *Projects* altından `PROJ_PRJ_ETICARET_DWH.xml` dosyasını içe aktarın.
+4. **CSV adımı:** `PKG_ETICARET_DWH_MASTER` içindeki `EXPORT_CKM_HATALI_SIPARISLER` adımında dosya yolunu, bağlantı adresini ve şifreyi kendi ortamınıza göre girin. Export dosyalarında şifre yoktur. Ardından senaryoyu yeniden üretin (*Regenerate*).
+5. **Çalıştırma:** `PKG_ORCHESTRATOR_PROD` paketini çalıştırın.
+
+İlk yüklemede 500 müşteri, 50 ürün ve 9.990 sipariş yüklenir; 10 sipariş hata tablosuna ayrılır. SCD Tip 2, fact bağlantısı ve merge testleri `02_test_senaryolari.sql` dosyasındadır.
+
+## Dosyalar
+
+| Dosya | İçerik |
+| :-- | :-- |
+| `01_setup_and_seed.sql` | Şemalar, tablolar, yetkiler ve test verisi |
+| `02_test_senaryolari.sql` | Test adımları ve beklenen sonuçlar |
+| `MOD_MODEL_ERP_OLTP.xml` | Kaynak model |
+| `MOD_MODEL_DWH_PROD.xml` | Hedef model, SCD kolon davranışları ve CKM kuralı |
+| `PROJ_PRJ_ETICARET_DWH.xml` | Mapping, paket, prosedür, senaryo ve Knowledge Module'ler |
+| `hatali_siparisler_raporu.csv` | Örnek hata raporu |
+
+## Bilinen sınırlar ve sonraki adımlar
+
+- Fact tablosu her çalıştırmada baştan yüklenir. Sıradaki geliştirme, yalnızca yeni ve değişen siparişleri almak.
+- Kaynakta sipariş ile kargo arasında gerçek bir anahtar yoktur; eşleşme sipariş numarasının son hanesiyle simüle edilir.
+- Tarih boyutu (`DIM_TARIH`) henüz yok.
+- Akış yerel agent ile elle başlatılır; zamanlama tanımlı değildir.
